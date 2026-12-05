@@ -40,6 +40,10 @@ DEFAULT_PLAYLISTS = "daily-jams,weekly-jams,weekly-exploration"
 DEFAULT_SCHEDULE = "0 */6 * * *"
 GENERATED_SIZE = 50
 GENERATED_MODES = ("familiar", "discover", "score")
+# Bump to drop saved Spotify matches when the matching rules change, so every song is looked up again
+MATCHER_VERSION = 2
+# Compilations reuse the original recording's ISRC, so prefer the artist's own album or single
+ALBUM_TYPE_RANK = {"album": 0, "single": 1}
 SERIES = {
     "weekly-exploration": {"name": "Weekly Exploration", "previous": "Last Week's", "unit": "week"},
     "weekly-jams": {"name": "Weekly Jams", "previous": "Last Week's", "unit": "week"},
@@ -595,11 +599,15 @@ def artist_matches(item, artist):
     return any(normalize(a["name"]) in wanted or wanted in normalize(a["name"]) for a in item["artists"])
 
 
+def least_compiled(items):
+    return min(items, key=lambda item: ALBUM_TYPE_RANK.get((item.get("album") or {}).get("album_type"), 2))
+
+
 def find_spotify_track(sp, track):
     for isrc in track.get("isrcs", [])[:2]:
-        items = sp.search_tracks(f"isrc:{isrc}", limit=1)
+        items = sp.search_tracks(f"isrc:{isrc}", limit=10)
         if items:
-            return items[0]["uri"]
+            return least_compiled(items)["uri"]
     if track.get("spotify_id"):
         return f"spotify:track:{track['spotify_id']}"
     title = track["title"].replace('"', "")
@@ -1003,6 +1011,9 @@ def run_sync():
     state = read_json(STATE_FILE, {})
     for key in ("playlists", "synced", "matches"):
         state.setdefault(key, {})
+    if state.get("matcher_version") != MATCHER_VERSION:
+        state["matches"] = {}
+        state["matcher_version"] = MATCHER_VERSION
     results, error = [], None
     try:
         if not sync(load_config(), state, results):
